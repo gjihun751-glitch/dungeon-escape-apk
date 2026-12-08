@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - joohyeokwoo-polish-game-screen-text
+      - optimized/**
     paths:
       - "**.py"
       - "assets/**"
@@ -62,10 +63,13 @@ jobs:
       - name: Build debug APK
         run: buildozer android debug
 
+      - name: Name optimized APK
+        run: cp bin/*.apk Dungeon-Escape-Optimized.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Dungeon-Escape-APK
-          path: bin/*.apk
+          name: Dungeon-Escape-Optimized-APK
+          path: Dungeon-Escape-Optimized.apk
           if-no-files-found: error
           retention-days: 30

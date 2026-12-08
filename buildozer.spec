@@ -7,7 +7,7 @@ source.dir = .
 source.include_exts = py,ttf,txt
 source.exclude_dirs = .git,.github,.devcontainer,p4a-recipes,bin,build,.buildozer,__pycache__
 version = 1.0.0
-orientation = portrait,landscape,portrait-reverse,landscape-reverse
+orientation = landscape
 fullscreen = 1
 
 requirements = python3,pygame-ce

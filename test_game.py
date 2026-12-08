@@ -263,6 +263,33 @@ class DungeonEscapeTests(unittest.TestCase):
                 stage_tile_layers=layers,
             )
 
+    def test_mobile_render_size_reduces_pixels_and_keeps_screen_aspect(self):
+        render_size = main.get_mobile_render_size((2400, 1080))
+
+        self.assertEqual(render_size, (1200, main.MOBILE_RENDER_HEIGHT))
+        self.assertAlmostEqual(
+            render_size[0] / render_size[1],
+            2400 / 1080,
+        )
+        self.assertLess(
+            render_size[0] * render_size[1],
+            2400 * 1080,
+        )
+
+    def test_adaptive_frame_rate_uses_hysteresis_for_30_fps_fallback(self):
+        frame_rate = main.AdaptiveFrameRate()
+
+        for _ in range(45):
+            frame_rate.update(20)
+        self.assertEqual(frame_rate.target_fps, 30)
+
+        for _ in range(299):
+            frame_rate.update(10)
+        self.assertEqual(frame_rate.target_fps, 30)
+
+        frame_rate.update(10)
+        self.assertEqual(frame_rate.target_fps, main.FPS)
+
     def test_intro_uses_requested_english_game_title(self):
         controls = main.touch_controls.TouchControls((393, 854), visible=True)
         controls.intro_started_at = (
@@ -559,25 +586,76 @@ class DungeonEscapeTests(unittest.TestCase):
         self.assertEqual(message, "")
         self.assertEqual(remaining, 0.0)
 
-    def test_touch_controls_fit_below_the_dungeon(self):
+    def test_touch_controls_are_expanded_and_anchored_to_bottom_corners(self):
         controls = main.touch_controls.TouchControls(
-            (main.SCREEN_WIDTH, main.SCREEN_HEIGHT),
+            (854, 393),
             visible=True,
         )
         joystick, joystick_radius, attack, attack_radius, _ = controls._layout()
+        scale = controls._layout()[-1]
+        screen_rect = pygame.Rect((0, 0), controls.screen_size)
 
-        self.assertGreaterEqual(
+        self.assertGreaterEqual(joystick_radius, round(54 * scale * 1.5))
+        self.assertGreaterEqual(attack_radius, round(42 * scale * 1.5))
+        self.assertTrue(screen_rect.contains(pygame.Rect(
+            joystick[0] - joystick_radius,
             joystick[1] - joystick_radius,
-            self.room_rect.bottom,
-        )
-        self.assertLessEqual(
-            joystick[1] + joystick_radius,
-            main.SCREEN_HEIGHT,
-        )
-        self.assertLessEqual(
-            attack[1] + attack_radius,
-            main.SCREEN_HEIGHT,
-        )
+            joystick_radius * 2,
+            joystick_radius * 2,
+        )))
+        self.assertTrue(screen_rect.contains(pygame.Rect(
+            attack[0] - attack_radius,
+            attack[1] - attack_radius,
+            attack_radius * 2,
+            attack_radius * 2,
+        )))
+        self.assertLess(joystick[0], controls.screen_size[0] // 2)
+        self.assertGreater(attack[0], controls.screen_size[0] // 2)
+        self.assertEqual(joystick[1], attack[1])
+
+    def test_multitouch_movement_and_attack_release_independently(self):
+        controls = main.touch_controls.TouchControls((1200, 540), visible=True)
+        controls.intro_active = False
+        joystick, _, attack, _, _ = controls._layout()
+        move_position = (joystick[0] + 30, joystick[1])
+
+        def finger_event(event_type, finger_id, position):
+            return pygame.event.Event(
+                event_type,
+                {
+                    "finger_id": finger_id,
+                    "x": position[0] / controls.screen_size[0],
+                    "y": position[1] / controls.screen_size[1],
+                },
+            )
+
+        self.assertFalse(controls.handle_event(
+            finger_event(pygame.FINGERDOWN, 1, move_position)
+        ))
+        self.assertGreater(controls.direction.x, 0)
+        self.assertTrue(controls.handle_event(
+            finger_event(pygame.FINGERDOWN, 2, attack)
+        ))
+        self.assertFalse(controls.handle_event(
+            finger_event(pygame.FINGERDOWN, 2, attack)
+        ))
+        self.assertFalse(controls.handle_event(
+            finger_event(pygame.FINGERUP, 1, move_position)
+        ))
+        self.assertEqual(controls.direction.length_squared(), 0)
+        self.assertIn(("finger", 2), controls._active_pointers)
+
+        controls.handle_event(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+        self.assertFalse(controls._active_pointers)
+        self.assertIsNone(controls._joystick_pointer)
+
+    def test_text_rendering_reuses_cached_surface(self):
+        font = main.touch_controls.load_ui_font(22)
+
+        first = main.render_text(font, "캐시 테스트")
+        second = main.render_text(font, "캐시 테스트")
+
+        self.assertIs(first, second)
 
     def test_clear_screen_renders_restart_and_exit_guidance(self):
         controls = main.touch_controls.TouchControls(

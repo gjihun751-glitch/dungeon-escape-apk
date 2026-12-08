@@ -1,6 +1,9 @@
 import math
 import random
 import sys
+from collections import deque
+from functools import lru_cache
+
 import pygame
 
 import combat
@@ -11,6 +14,7 @@ import touch_controls
 SCREEN_WIDTH = 800
 SCREEN_HEIGHT = 700
 FPS = 60
+MOBILE_RENDER_HEIGHT = 540
 TITLE_POSITION = (36, 4)
 HUD_STATUS_Y = 55
 MESSAGE_CONTROL_GAP = 6
@@ -42,6 +46,45 @@ ATTACK_HITSTOP_DURATION = 0.045
 SWORD_TRAIL_DURATION = 0.2
 SWORD_TRAIL_SIZE = 96
 _effect_timer_font = None
+_sword_effect_surfaces = {}
+
+
+@lru_cache(maxsize=512)
+def render_text(font, text, color=TEXT):
+    return font.render(text, True, color)
+
+
+class AdaptiveFrameRate:
+    """Keep 60 FPS when rendering can sustain it; otherwise use 30 FPS."""
+
+    def __init__(self):
+        self.target_fps = FPS
+        self._slow_frames = deque(maxlen=45)
+        self._fast_frames = 0
+
+    def update(self, render_time_ms):
+        if self.target_fps == FPS:
+            self._slow_frames.append(render_time_ms > 18)
+            if len(self._slow_frames) == self._slow_frames.maxlen and sum(self._slow_frames) >= 27:
+                self.target_fps = 30
+                self._slow_frames.clear()
+            return self.target_fps
+
+        if render_time_ms < 11:
+            self._fast_frames += 1
+            if self._fast_frames >= 300:
+                self.target_fps = FPS
+                self._fast_frames = 0
+                self._slow_frames.clear()
+        else:
+            self._fast_frames = 0
+        return self.target_fps
+
+
+def get_mobile_render_size(display_size):
+    width, height = display_size
+    aspect_ratio = width / max(1, height)
+    return round(MOBILE_RENDER_HEIGHT * aspect_ratio), MOBILE_RENDER_HEIGHT
 
 
 def start_message(text):
@@ -122,7 +165,7 @@ def create_synth_sound(kind):
 def draw_hearts(screen, small_font, hp=MAX_HP):
     width = screen.get_width()
     scale = get_ui_scale(screen.get_size())
-    screen.blit(small_font.render("체력", True, TEXT), (width - round(164 * scale), round(13 * scale)))
+    screen.blit(render_text(small_font, "체력"), (width - round(164 * scale), round(13 * scale)))
     for index in range(MAX_HP):
         x, y = width - round(105 * scale) + round(index * 25 * scale), round(25 * scale)
         color = HEART_COLOR if index < hp else HEART_EMPTY
@@ -138,7 +181,7 @@ def draw_hearts(screen, small_font, hp=MAX_HP):
              (x, y + round(13 * scale))),
         )
     screen.blit(
-        small_font.render(f"{max(0, hp)}/{MAX_HP}", True, TEXT),
+        render_text(small_font, f"{max(0, hp)}/{MAX_HP}"),
         (width - round(42 * scale), round(15 * scale)),
     )
 
@@ -245,7 +288,11 @@ def draw_sword_energy(screen, player_rect, attack_direction, time_remaining):
     alpha = max(0, min(255, round(255 * time_remaining / SWORD_TRAIL_DURATION)))
     scale = max(0.35, player_rect.width / PLAYER_SIZE)
     trail_size = max(34, round(SWORD_TRAIL_SIZE * scale))
-    effect = pygame.Surface((trail_size, trail_size), pygame.SRCALPHA)
+    effect = _sword_effect_surfaces.get(trail_size)
+    if effect is None:
+        effect = pygame.Surface((trail_size, trail_size), pygame.SRCALPHA)
+        _sword_effect_surfaces[trail_size] = effect
+    effect.fill((0, 0, 0, 0))
     center = pygame.Vector2(trail_size / 2, trail_size / 2)
     points = [tuple(center + direction.rotate(angle) * radius) for angle, radius in
               [(-65, 34 * scale), (-35, 29 * scale), (0, 27 * scale), (35, 29 * scale),
@@ -299,6 +346,14 @@ def move_player(player, player_position, direction, delta_time, floor_rect, wall
     step_x = movement.x / steps
     step_y = movement.y / steps
     collision_rect = player.inflate(-2 * PLAYER_COLLISION_INSET, -2 * PLAYER_COLLISION_INSET)
+    swept_rect = collision_rect.union(
+        collision_rect.move(round(movement.x), round(movement.y))
+    ).inflate(2, 2)
+    nearby_walls = [wall for wall in walls if swept_rect.colliderect(wall)]
+    nearby_monsters = [
+        monster for monster in monsters
+        if monster.alive and swept_rect.colliderect(monster.rect)
+    ]
 
     for axis, step in ((0, step_x), (1, step_y)):
         if step == 0:
@@ -309,10 +364,12 @@ def move_player(player, player_position, direction, delta_time, floor_rect, wall
             clamp_player_position(player_position, floor_rect, player.width)
             player.center = (round(player_position.x), round(player_position.y))
             collision_rect.center = player.center
-            blocked_by_wall = any(collision_rect.colliderect(wall) for wall in walls)
+            blocked_by_wall = any(
+                collision_rect.colliderect(wall) for wall in nearby_walls
+            )
             blocked_by_monster = any(
-                monster.alive and collision_rect.colliderect(monster.rect)
-                for monster in monsters
+                collision_rect.colliderect(monster.rect)
+                for monster in nearby_monsters
             )
             if blocked_by_wall or blocked_by_monster:
                 player_position[axis] = previous_position
@@ -446,7 +503,7 @@ def draw_active_effects(screen, small_font, speed_remaining, shield_remaining, c
         draw_item(screen, kind, rect)
         if _effect_timer_font is None:
             _effect_timer_font = touch_controls.load_ui_font(max(12, round(16 * scale)))
-        label = _effect_timer_font.render(f"{remaining:.1f}초", True, TEXT)
+        label = render_text(_effect_timer_font, f"{remaining:.1f}초")
         screen.blit(label, label.get_rect(center=(rect.centerx, rect.bottom + round(5 * scale))))
 
 
@@ -577,7 +634,7 @@ def draw_cave_frame(screen, room_rect):
 def draw_hud_chip(screen, font, text, rect, color=TEXT):
     pygame.draw.rect(screen, (28, 34, 34), rect, border_radius=8)
     pygame.draw.rect(screen, (72, 76, 65), rect, 1, border_radius=8)
-    label = font.render(text, True, color)
+    label = render_text(font, text, color)
     label_rect = label.get_rect(midleft=(rect.left + max(6, rect.height // 3), rect.centery))
     previous_clip = screen.get_clip()
     screen.set_clip(rect.inflate(-8, -4))
@@ -610,7 +667,7 @@ def draw_dungeon(screen, title_font, small_font, room_rect, hp=MAX_HP, game_over
     pygame.draw.rect(screen, (18, 22, 23), header_rect, border_radius=13)
     pygame.draw.rect(screen, (76, 69, 57), header_rect, 2, border_radius=13)
     screen.blit(
-        title_font.render("던전 탈출", True, TEXT),
+        render_text(title_font, "던전 탈출"),
         (round(TITLE_POSITION[0] * scale), round(TITLE_POSITION[1] * scale)),
     )
     draw_hearts(screen, small_font, hp)
@@ -712,7 +769,7 @@ def draw_dungeon(screen, title_font, small_font, room_rect, hp=MAX_HP, game_over
         if compact
         else "이동 WASD / 방향키   공격 SPACE   재시작 R   종료 ESC"
     )
-    controls = small_font.render(controls_text, True, TEXT)
+    controls = render_text(small_font, controls_text)
     controls_rect = controls.get_rect(
         midbottom=(screen.get_width() // 2, screen.get_height() - 6)
     )
@@ -731,11 +788,10 @@ def draw_dungeon(screen, title_font, small_font, room_rect, hp=MAX_HP, game_over
     )
     screen.blit(controls, controls_rect)
     if final_cleared:
-        title = title_font.render("모든 구역 정복!", True, SUCCESS_TEXT)
-        label = small_font.render(
+        title = render_text(title_font, "모든 구역 정복!", SUCCESS_TEXT)
+        label = render_text(
+            small_font,
             f"기록 시간: {format_clear_time(elapsed_time)}",
-            True,
-            TEXT,
         )
         draw_cave_banner(
             screen,
@@ -744,15 +800,15 @@ def draw_dungeon(screen, title_font, small_font, room_rect, hp=MAX_HP, game_over
             (screen.get_width() // 2, room_rect.top + 44),
         )
     elif game_over:
-        title = title_font.render("게임 오버", True, SUCCESS_TEXT)
+        title = render_text(title_font, "게임 오버", SUCCESS_TEXT)
         draw_cave_banner(
             screen,
             title,
-            small_font.render("R 다시 도전   ESC 나가기", True, TEXT),
+            render_text(small_font, "R 다시 도전   ESC 나가기"),
             (screen.get_width() // 2, room_rect.top + 44),
         )
     if message:
-        label = small_font.render(message, True, SUCCESS_TEXT)
+        label = render_text(small_font, message, SUCCESS_TEXT)
         message_rect = label.get_rect(
             midbottom=(
                 screen.get_width() // 2,
@@ -779,11 +835,16 @@ def main():
     global _effect_timer_font
     pygame.init()
     if sys.platform == "android":
-        screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        display_surface = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        screen = pygame.Surface(
+            get_mobile_render_size(display_surface.get_size())
+        ).convert()
     else:
-        screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        display_surface = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+        screen = display_surface
     pygame.display.set_caption("Dungeon Escape")
     clock = pygame.time.Clock()
+    frame_rate = AdaptiveFrameRate()
     touch_input = touch_controls.TouchControls(screen.get_size())
     scale = get_ui_scale(screen.get_size())
     title_font = touch_controls.load_ui_font(max(24, round(36 * scale)), bold=True)
@@ -843,6 +904,7 @@ def main():
     walls, key_rects, item_rects, stage_monsters = [], [], {}, []
     load_stage()
     layout_size = screen.get_size()
+    display_size = display_surface.get_size()
 
     def adapt_to_screen_size(new_size):
         nonlocal room_rect, floor_rect, stage_tile_layers, title_font, small_font
@@ -926,17 +988,15 @@ def main():
                 round(new_origin.y + chest_position[1] * new_tile_size),
             )
 
-    warmup_surface = pygame.Surface(screen.get_size())
-    draw_dungeon(
-        warmup_surface,
-        title_font,
-        small_font,
-        room_rect,
-        exit_rect=exit_rect,
-        stage_tile_layers=stage_tile_layers,
-    )
     running = True
     game_started = False
+
+    def present_frame():
+        target = pygame.display.get_surface()
+        if target is not None:
+            if screen is not target:
+                pygame.transform.scale(screen, target.get_size(), target)
+            pygame.display.flip()
 
     def restart_run(return_to_intro=False):
         nonlocal stage_index, key_collected, laser_collected, final_cleared
@@ -957,13 +1017,21 @@ def main():
 
     while running:
         display_surface = pygame.display.get_surface()
-        if display_surface is not None and display_surface.get_size() != layout_size:
-            screen = display_surface
+        if display_surface is not None and display_surface.get_size() != display_size:
+            display_size = display_surface.get_size()
+            if sys.platform == "android":
+                screen = pygame.Surface(
+                    get_mobile_render_size(display_size)
+                ).convert()
+            else:
+                screen = display_surface
             adapt_to_screen_size(screen.get_size())
-        dt = min(clock.tick(FPS) / 1000, 0.05)
+        dt = min(clock.tick(frame_rate.target_fps) / 1000, 0.05)
+        frame_rate.update(clock.get_rawtime())
 
         if not game_started:
             touch_input.draw_intro(screen)
+            present_frame()
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
@@ -985,6 +1053,7 @@ def main():
                     restart_run(return_to_intro=True)
             if running and final_cleared:
                 touch_input.draw_clear(screen, format_clear_time(elapsed))
+                present_frame()
             continue
 
         attack_remaining = max(0.0, attack_remaining - dt)
@@ -1134,22 +1203,37 @@ def main():
                      exit_rect=exit_rect, screen_shake_x=screen_shake_x,
                      screen_shake_y=screen_shake_y,
                      stage_tile_layers=stage_tile_layers)
+        viewport = screen.get_rect()
         for rect in key_rects:
             shake_rect = rect.move(screen_shake_x, screen_shake_y)
-            draw_key(screen, shake_rect)
+            if viewport.colliderect(shake_rect):
+                draw_key(screen, shake_rect)
         for item_type, rects in item_rects.items():
             for rect in rects:
-                draw_item(screen, item_type, rect.move(screen_shake_x, screen_shake_y))
+                shake_rect = rect.move(screen_shake_x, screen_shake_y)
+                if viewport.colliderect(shake_rect):
+                    draw_item(screen, item_type, shake_rect)
         for monster in stage_monsters:
+            visible_rect = monster.rect.inflate(
+                round(256 * world_scale),
+                round(256 * world_scale),
+            ).move(screen_shake_x, screen_shake_y)
+            if not viewport.colliderect(visible_rect):
+                continue
             if isinstance(monster, (monster_types.Charger, monster_types.SkeletonMage)):
                 monster.draw_telegraph(screen, (screen_shake_x, screen_shake_y))
             monster.draw(screen)
         if reward_chest is not None:
-            draw_reward_chest(screen, reward_chest.move(screen_shake_x, screen_shake_y))
+            shake_rect = reward_chest.move(screen_shake_x, screen_shake_y)
+            if viewport.colliderect(shake_rect):
+                draw_reward_chest(screen, shake_rect)
         for projectile in projectiles:
-            projectile.draw(screen)
+            if viewport.colliderect(projectile.rect):
+                projectile.draw(screen)
         for projectile in hostile_projectiles:
-            projectile.draw(screen, (screen_shake_x, screen_shake_y))
+            shake_rect = projectile.rect.move(screen_shake_x, screen_shake_y)
+            if viewport.colliderect(shake_rect):
+                projectile.draw(screen, (screen_shake_x, screen_shake_y))
         if combat_system.shield_remaining > 0:
             pygame.draw.circle(
                 screen,
@@ -1163,7 +1247,7 @@ def main():
         draw_sword_energy(screen, player.move(screen_shake_x, screen_shake_y), attack_direction,
                           attack_remaining)
         touch_input.draw(screen)
-        pygame.display.flip()
+        present_frame()
     pygame.quit()
 
 

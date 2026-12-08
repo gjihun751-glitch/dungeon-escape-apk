@@ -23,6 +23,7 @@ def load_ui_font(size, bold=False):
     return font
 
 
+@lru_cache(maxsize=16)
 def _ornament_text(text, font):
     """Render carved stone lettering with cracks and small moss patches."""
     glyph = font.render(text, True, (255, 255, 255))
@@ -64,6 +65,11 @@ def _ornament_text(text, font):
     return canvas
 
 
+@lru_cache(maxsize=512)
+def _render_text(font, text, color):
+    return font.render(text, True, color)
+
+
 class TouchControls:
     """시작/클리어 메뉴와 화면 터치 조작."""
 
@@ -78,6 +84,7 @@ class TouchControls:
         self.intro_started_at = pygame.time.get_ticks()
         self._menu_background = None
         self._overlay_surface = None
+        self._knob_surface = None
         self.start_button_rect = pygame.Rect(0, 0, 1, 1)
         self.clear_button_rect = pygame.Rect(0, 0, 1, 1)
 
@@ -85,13 +92,15 @@ class TouchControls:
         self.screen_size = tuple(screen_size)
         self._menu_background = None
         self._overlay_surface = None
+        self._knob_surface = None
 
     @staticmethod
     def _draw_button(screen, rect, label):
         pygame.draw.rect(screen, (39, 43, 37), rect, border_radius=18)
         pygame.draw.rect(screen, (177, 143, 87), rect, 3, border_radius=18)
         pygame.draw.rect(screen, (91, 82, 61), rect.inflate(-10, -10), 1, border_radius=13)
-        text = load_ui_font(27, bold=True).render(label, True, (240, 231, 199))
+        font = load_ui_font(27, bold=True)
+        text = _render_text(font, label, (240, 231, 199))
         screen.blit(text, text.get_rect(center=rect.center))
 
     def _draw_cave_background(self, screen):
@@ -162,7 +171,6 @@ class TouchControls:
             self._draw_button(screen, self.start_button_rect, "게임 시작")
         else:
             self.start_button_rect = pygame.Rect(0, 0, 1, 1)
-        pygame.display.flip()
 
     def handle_intro_event(self, event):
         if not self.intro_active or pygame.time.get_ticks() - self.intro_started_at < INTRO_FADE_DURATION_MS:
@@ -191,20 +199,18 @@ class TouchControls:
         title_font = load_ui_font(max(40, min(72, width // 9)), bold=True)
         title = _ornament_text("던전 정복!", title_font)
         screen.blit(title, title.get_rect(center=(width // 2, height // 2 - 128)))
-        subtitle = load_ui_font(28, bold=True).render("모든 구역을 돌파했습니다", True, (218, 210, 187))
+        subtitle_font = load_ui_font(28, bold=True)
+        subtitle = _render_text(subtitle_font, "모든 구역을 돌파했습니다", (218, 210, 187))
         screen.blit(subtitle, subtitle.get_rect(center=(width // 2, height // 2 - 14)))
-        time_label = load_ui_font(23).render(f"기록 시간  {clear_time}", True, (202, 202, 190))
+        time_font = load_ui_font(23)
+        time_label = _render_text(time_font, f"기록 시간  {clear_time}", (202, 202, 190))
         screen.blit(time_label, time_label.get_rect(center=(width // 2, height // 2 + 30)))
-        controls = load_ui_font(20, bold=True).render(
-            CLEAR_CONTROLS_TEXT,
-            True,
-            (232, 224, 199),
-        )
+        controls_font = load_ui_font(20, bold=True)
+        controls = _render_text(controls_font, CLEAR_CONTROLS_TEXT, (232, 224, 199))
         screen.blit(controls, controls.get_rect(center=(width // 2, height // 2 + 61)))
         self.clear_button_rect = pygame.Rect(0, 0, min(310, width - 48), 68)
         self.clear_button_rect.center = (width // 2, height // 2 + 112)
         self._draw_button(screen, self.clear_button_rect, "메인 화면")
-        pygame.display.flip()
 
     def handle_clear_event(self, event):
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -216,10 +222,17 @@ class TouchControls:
     def _layout(self):
         width, height = self.screen_size
         scale = max(0.65, min(width / 800, height / 600, 1.4))
-        joystick_center = (round(85 * scale), round(height - 112 * scale))
-        joystick_radius = round(54 * scale)
-        attack_center = (round(width - 85 * scale), round(height - 112 * scale))
-        attack_radius = round(42 * scale)
+        joystick_radius = round(54 * scale * 1.6)
+        attack_radius = round(42 * scale * 1.6)
+        margin = max(8, round(16 * scale))
+        joystick_center = (
+            margin + joystick_radius,
+            height - margin - joystick_radius,
+        )
+        attack_center = (
+            width - margin - attack_radius,
+            joystick_center[1],
+        )
         return joystick_center, joystick_radius, attack_center, attack_radius, scale
 
     def _update_joystick(self, position):
@@ -233,15 +246,20 @@ class TouchControls:
         self._joystick_direction = direction
 
     def _pointer_down(self, pointer_id, position):
+        if pointer_id in self._active_pointers:
+            return
         joystick_center, joystick_radius, attack_center, attack_radius, _ = self._layout()
         point = pygame.Vector2(position)
-        if point.distance_to(joystick_center) <= joystick_radius * 1.35:
+        if (
+            self._joystick_pointer is None
+            and point.distance_to(joystick_center) <= joystick_radius * 1.3
+        ):
             self.visible = True
             self._joystick_pointer = pointer_id
             self._active_pointers[pointer_id] = "joystick"
             self._update_joystick(position)
             return
-        if point.distance_to(attack_center) <= attack_radius * 1.5:
+        if point.distance_to(attack_center) <= attack_radius * 1.4:
             self.visible = True
             self._active_pointers[pointer_id] = "attack"
             self._attack_requested = True
@@ -261,6 +279,12 @@ class TouchControls:
         return event.x * screen_size[0], event.y * screen_size[1]
 
     def handle_event(self, event):
+        if event.type == pygame.WINDOWFOCUSLOST:
+            self._active_pointers.clear()
+            self._joystick_pointer = None
+            self._joystick_direction.update(0, 0)
+            self._attack_requested = False
+            return False
         if self.intro_active:
             return False
         attack_was_requested = False
@@ -302,14 +326,30 @@ class TouchControls:
         screen_size = screen.get_size()
         if self._overlay_surface is None or self._overlay_surface.get_size() != screen_size:
             self._overlay_surface = pygame.Surface(screen_size, pygame.SRCALPHA)
+            self._overlay_surface.fill((0, 0, 0, 0))
+            pygame.draw.circle(self._overlay_surface, (194, 179, 145, 75), joystick_center, joystick_radius)
+            pygame.draw.circle(self._overlay_surface, (211, 190, 148, 150), joystick_center, joystick_radius, max(2, round(3 * scale)))
+            pygame.draw.circle(self._overlay_surface, (171, 67, 43, 150), attack_center, attack_radius)
+            pygame.draw.circle(self._overlay_surface, (235, 171, 108, 220), attack_center, attack_radius, max(2, round(3 * scale)))
+            label_font = load_ui_font(max(18, round(25 * scale)), bold=True)
+            attack_label = _render_text(label_font, "공격", (255, 255, 255))
+            self._overlay_surface.blit(
+                attack_label,
+                attack_label.get_rect(center=attack_center),
+            )
+        if self._knob_surface is None or self._knob_surface.get_width() != knob_radius * 2 + 2:
+            self._knob_surface = pygame.Surface(
+                (knob_radius * 2 + 2, knob_radius * 2 + 2),
+                pygame.SRCALPHA,
+            )
         overlay = self._overlay_surface
-        overlay.fill((0, 0, 0, 0))
-        pygame.draw.circle(overlay, (194, 179, 145, 75), joystick_center, joystick_radius)
-        pygame.draw.circle(overlay, (211, 190, 148, 150), joystick_center, joystick_radius, max(2, round(3 * scale)))
-        pygame.draw.circle(overlay, (211, 193, 157, 145), knob_center, knob_radius)
-        pygame.draw.circle(overlay, (171, 67, 43, 150), attack_center, attack_radius)
-        pygame.draw.circle(overlay, (235, 171, 108, 220), attack_center, attack_radius, max(2, round(3 * scale)))
-        label_font = load_ui_font(max(18, round(25 * scale)), bold=True)
-        attack_label = label_font.render("공격", True, (255, 255, 255))
-        overlay.blit(attack_label, attack_label.get_rect(center=attack_center))
+        self._knob_surface.fill((0, 0, 0, 0))
+        knob_rect = self._knob_surface.get_rect(center=knob_center)
+        pygame.draw.circle(
+            self._knob_surface,
+            (211, 193, 157, 145),
+            (knob_rect.width // 2, knob_rect.height // 2),
+            knob_radius,
+        )
         screen.blit(overlay, (0, 0))
+        screen.blit(self._knob_surface, knob_rect)

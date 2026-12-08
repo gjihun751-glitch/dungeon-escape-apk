@@ -4,9 +4,9 @@ The game uses the bundled Korean UI font at `assets/GowunDodum-Regular.ttf`.
 Keep the `assets` directory alongside the Python game files when running the
 game or packaging the APK so the same font is available on desktop and Android.
 The font is distributed under the SIL Open Font License in `assets/OFL.txt`.
-The Android build uses a fullscreen display and adapts the dungeon layout and
-touch controls to the current screen orientation. The title screen shows
-`Dungeon Escape`.
+The Android build uses a fullscreen landscape display, a lower-resolution
+internal rendering surface, and touch controls that adapt to the screen size.
+The title screen shows `Dungeon Escape`.
 
 ## Install on an Android phone
 
@@ -18,8 +18,10 @@ The single APK includes the game, pygame-ce runtime, and bundled Korean font;
 no separate Python or pygame installation is needed. It targets Android 7+
 on 64-bit ARM devices.
 
-To build a fresh APK, use **Actions** → **Build Android APK** → **Run workflow**.
-Download the `Dungeon-Escape-APK` artifact and extract the APK from its ZIP.
+To build the optimized APK, select the `optimized/mobile-performance-landscape`
+branch under **Actions** → **Build Android APK** → **Run workflow**. Download
+the `Dungeon-Escape-Optimized-APK` artifact and extract
+`Dungeon-Escape-Optimized.apk` from its ZIP.
 
 ## Run in GitHub Codespaces
 
